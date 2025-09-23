@@ -8,6 +8,9 @@ A reusable TypeScript axios instance with interceptors, state management, and co
 - ✅ Request/Response interceptors
 - ✅ Loading, success, and error state management
 - ✅ Authentication token handling
+- ✅ **Automatic refresh token flow**
+- ✅ **Token expiration management**
+- ✅ **Request queuing during token refresh**
 - ✅ Environment-based configuration
 - ✅ React hook-like utilities
 - ✅ Comprehensive error handling
@@ -121,6 +124,89 @@ const client = new ApiClient({
 const data = await client.get<Data>('/protected-endpoint');
 ```
 
+### Refresh Token Flow
+
+The API client supports automatic token refresh to maintain seamless authentication:
+
+```typescript
+import { ApiClient } from '@adila/api-client';
+
+// Configure client with refresh token support
+const client = new ApiClient({
+  baseURL: 'https://api.example.com',
+  refreshTokenConfig: {
+    refreshTokenEndpoint: '/auth/refresh',
+    refreshTokenKey: 'refreshToken', // localStorage key (default: 'refreshToken')
+    accessTokenKey: 'authToken',     // localStorage key (default: 'authToken')
+    onTokenRefresh: (tokens) => {
+      console.log('Tokens refreshed successfully');
+      // Optional: Update UI or perform other actions
+    },
+    onRefreshFailure: (error) => {
+      console.error('Token refresh failed:', error);
+      // Optional: Handle refresh failure (e.g., redirect to login)
+    },
+    retryAttempts: 1 // Number of retry attempts after refresh (default: 1)
+  }
+});
+
+// Set tokens after login
+client.setTokens({
+  accessToken: 'your-access-token',
+  refreshToken: 'your-refresh-token',
+  expiresIn: 3600 // Token expires in 1 hour (optional)
+});
+
+// Make authenticated requests - refresh happens automatically
+const data = await client.get('/protected-endpoint');
+```
+
+#### Manual Token Management
+
+```typescript
+// Check if tokens are available
+if (client.hasTokens()) {
+  console.log('User is authenticated');
+}
+
+// Check if access token is expired
+if (client.isTokenExpired()) {
+  console.log('Access token is expired');
+}
+
+// Manually refresh tokens
+try {
+  const newTokens = await client.refreshToken();
+  console.log('Tokens refreshed:', newTokens);
+} catch (error) {
+  console.error('Refresh failed:', error);
+}
+
+// Clear all tokens (logout)
+client.clearTokens();
+```
+
+#### Server-Side Requirements
+
+Your server should provide a refresh endpoint that accepts:
+
+**Request:**
+```json
+POST /auth/refresh
+{
+  "refreshToken": "your-refresh-token"
+}
+```
+
+**Response:**
+```json
+{
+  "accessToken": "new-access-token",
+  "refreshToken": "new-refresh-token", // Optional for token rotation
+  "expiresIn": 3600 // Optional: token expiration in seconds
+}
+```
+
 ## Types
 
 ### ApiRequest<T>
@@ -161,6 +247,39 @@ interface ApiError {
 }
 ```
 
+### RefreshTokenConfig
+
+```typescript
+interface RefreshTokenConfig {
+  refreshTokenEndpoint: string;
+  refreshTokenKey?: string; // localStorage key for refresh token (default: 'refreshToken')
+  accessTokenKey?: string; // localStorage key for access token (default: 'authToken')
+  onTokenRefresh?: (tokens: TokenPair) => void;
+  onRefreshFailure?: (error: ApiError) => void;
+  retryAttempts?: number; // Number of retry attempts for failed requests after refresh (default: 1)
+}
+```
+
+### TokenPair
+
+```typescript
+interface TokenPair {
+  accessToken: string;
+  refreshToken: string;
+  expiresIn?: number; // Token expiration time in seconds
+}
+```
+
+### RefreshTokenResponse
+
+```typescript
+interface RefreshTokenResponse {
+  accessToken: string;
+  refreshToken?: string; // Optional for token rotation
+  expiresIn?: number;
+}
+```
+
 ## Configuration
 
 ### Environment Variables
@@ -191,7 +310,9 @@ The client automatically uses the following environment variables:
 
 ### Response Interceptor
 - Handles common error scenarios
-- Automatic logout on 401 responses
+- **Automatic token refresh on 401 responses** (when refresh token is configured)
+- **Request queuing during token refresh** to prevent race conditions
+- Automatic logout on 401 responses when refresh fails
 - Logs responses and errors in development mode
 - Transforms errors into standardized ApiError format
 

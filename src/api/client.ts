@@ -1,9 +1,16 @@
 import axios, { AxiosInstance, AxiosRequestConfig, AxiosResponse, AxiosError } from 'axios';
-import { ApiRequest, ApiResponse, ApiError, RequestConfig } from '../types/api';
+import { ApiRequest, ApiResponse, ApiError, RequestConfig, RefreshTokenResponse } from '../types/api';
 import { createStructuredError } from '../utils/errorHandler';
+import { TokenManager } from '../utils/tokenManager';
 
 export class ApiClient {
   private instance: AxiosInstance;
+  private tokenManager?: TokenManager;
+  private isRefreshing = false;
+  private failedQueue: Array<{
+    resolve: (value: any) => void;
+    reject: (error: any) => void;
+  }> = [];
 
   constructor(config: RequestConfig = {}) {
     this.instance = axios.create({
@@ -15,6 +22,11 @@ export class ApiClient {
       },
     });
 
+    // Initialize token manager if refresh token config is provided
+    if (config.refreshTokenConfig) {
+      this.tokenManager = new TokenManager(config.refreshTokenConfig);
+    }
+
     this.setupInterceptors();
   }
 
@@ -23,7 +35,7 @@ export class ApiClient {
     this.instance.interceptors.request.use(
       (config) => {
         // Add auth token if available
-        const token = localStorage.getItem('authToken');
+        const token = this.tokenManager?.getAccessToken() || localStorage.getItem('authToken');
         if (token) {
           config.headers.Authorization = `Bearer ${token}`;
         }
@@ -51,19 +63,47 @@ export class ApiClient {
 
         return response;
       },
-      (error: AxiosError) => {
+      async (error: AxiosError) => {
+        const originalRequest = error.config as AxiosRequestConfig & { _retry?: boolean };
+
+        // Handle 401 errors with refresh token logic
+        if (error.response?.status === 401 && this.tokenManager && !originalRequest._retry) {
+          // Check if we have a refresh token
+          if (!this.tokenManager.hasValidRefreshToken()) {
+            return this.handleAuthFailure(error);
+          }
+
+          // If we're already refreshing, queue this request
+          if (this.isRefreshing) {
+            return new Promise((resolve, reject) => {
+              this.failedQueue.push({ resolve, reject });
+            }).then(() => {
+              return this.instance(originalRequest);
+            }).catch(err => {
+              return Promise.reject(err);
+            });
+          }
+
+          originalRequest._retry = true;
+          this.isRefreshing = true;
+
+          try {
+            const newTokens = await this.refreshAccessToken();
+            this.processQueue(null, newTokens);
+            return this.instance(originalRequest);
+          } catch (refreshError) {
+            this.processQueue(refreshError, null);
+            return this.handleAuthFailure(error);
+          } finally {
+            this.isRefreshing = false;
+          }
+        }
+
         // Create structured error using the error handler
         const apiError = createStructuredError(error);
 
-        // Handle specific status codes with global actions
-        if (error.response?.status === 401) {
-          // Unauthorized - redirect to login
-          localStorage.removeItem('authToken');
-          // Emit global auth logout event
-          window.dispatchEvent(new CustomEvent('auth:logout', { 
-            detail: { reason: 'unauthorized', error: apiError } 
-          }));
-        } else if (error.response?.status === 403) {
+        // Handle other specific status codes with global actions
+        if (error.response?.status === 403) {
           // Forbidden - emit global access denied event
           window.dispatchEvent(new CustomEvent('auth:access-denied', { 
             detail: { error: apiError } 
@@ -78,6 +118,85 @@ export class ApiClient {
         return Promise.reject(apiError);
       }
     );
+  }
+
+  /**
+   * Refresh the access token using the refresh token
+   */
+  private async refreshAccessToken(): Promise<RefreshTokenResponse> {
+    if (!this.tokenManager) {
+      throw new Error('Token manager not initialized');
+    }
+
+    const refreshToken = this.tokenManager.getRefreshToken();
+    if (!refreshToken) {
+      throw new Error('No refresh token available');
+    }
+
+    try {
+      const response = await axios.post<RefreshTokenResponse>(
+        this.tokenManager.getRefreshEndpoint(),
+        { refreshToken },
+        {
+          baseURL: this.instance.defaults.baseURL,
+          timeout: this.instance.defaults.timeout,
+          headers: {
+            'Content-Type': 'application/json',
+          },
+        }
+      );
+
+      const tokenData = response.data;
+      
+      // Update tokens in storage
+      this.tokenManager.setTokens({
+        accessToken: tokenData.accessToken,
+        refreshToken: tokenData.refreshToken || refreshToken, // Use new refresh token or keep the old one
+        expiresIn: tokenData.expiresIn,
+      });
+
+      return tokenData;
+    } catch (error) {
+      this.tokenManager.handleRefreshFailure(error);
+      throw error;
+    }
+  }
+
+  /**
+   * Process the queue of failed requests after token refresh
+   */
+  private processQueue(error: any, token: RefreshTokenResponse | null): void {
+    this.failedQueue.forEach(({ resolve, reject }) => {
+      if (error) {
+        reject(error);
+      } else {
+        resolve(token);
+      }
+    });
+    
+    this.failedQueue = [];
+  }
+
+  /**
+   * Handle authentication failure (logout user)
+   */
+  private handleAuthFailure(error: AxiosError): Promise<never> {
+    // Clear tokens
+    if (this.tokenManager) {
+      this.tokenManager.clearTokens();
+    } else {
+      localStorage.removeItem('authToken');
+    }
+
+    // Create structured error
+    const apiError = createStructuredError(error);
+
+    // Emit global auth logout event
+    window.dispatchEvent(new CustomEvent('auth:logout', { 
+      detail: { reason: 'unauthorized', error: apiError } 
+    }));
+
+    return Promise.reject(apiError);
   }
 
   // Generic request method
@@ -152,5 +271,72 @@ export class ApiClient {
   // Get the underlying axios instance if needed
   getInstance(): AxiosInstance {
     return this.instance;
+  }
+
+  // Token management methods
+  /**
+   * Set tokens manually (useful for login)
+   */
+  setTokens(tokens: { accessToken: string; refreshToken: string; expiresIn?: number }): void {
+    if (this.tokenManager) {
+      this.tokenManager.setTokens(tokens);
+    } else {
+      localStorage.setItem('authToken', tokens.accessToken);
+      localStorage.setItem('refreshToken', tokens.refreshToken);
+      if (tokens.expiresIn) {
+        const expirationTime = Date.now() + (tokens.expiresIn * 1000);
+        localStorage.setItem('authToken_expires', expirationTime.toString());
+      }
+    }
+  }
+
+  /**
+   * Clear all tokens (useful for logout)
+   */
+  clearTokens(): void {
+    if (this.tokenManager) {
+      this.tokenManager.clearTokens();
+    } else {
+      localStorage.removeItem('authToken');
+      localStorage.removeItem('refreshToken');
+      localStorage.removeItem('authToken_expires');
+    }
+  }
+
+  /**
+   * Check if tokens are available
+   */
+  hasTokens(): boolean {
+    if (this.tokenManager) {
+      return this.tokenManager.getAccessToken() !== null;
+    }
+    return localStorage.getItem('authToken') !== null;
+  }
+
+  /**
+   * Check if access token is expired
+   */
+  isTokenExpired(): boolean {
+    if (this.tokenManager) {
+      return this.tokenManager.isTokenExpired();
+    }
+    
+    const expirationTime = localStorage.getItem('authToken_expires');
+    if (!expirationTime) {
+      return false; // No expiration time set, assume not expired
+    }
+    
+    return Date.now() >= parseInt(expirationTime, 10);
+  }
+
+  /**
+   * Manually refresh the access token
+   */
+  async refreshToken(): Promise<RefreshTokenResponse> {
+    if (!this.tokenManager) {
+      throw new Error('Token manager not initialized. Please configure refreshTokenConfig.');
+    }
+    
+    return this.refreshAccessToken();
   }
 }
