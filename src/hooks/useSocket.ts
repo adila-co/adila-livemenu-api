@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { SocketClient, getSocketClient } from '../socket/client';
 import { SocketEventMap, SocketState } from '../types/socket';
 
@@ -34,27 +34,28 @@ export function useSocket(options: UseSocketOptions = {}): UseSocketReturn {
   
   const [state, setState] = useState<SocketState>(socket.getState());
 
-  // Update state when socket state changes
-  const updateState = useCallback(() => {
-    setState(socket.getState());
+  // Stay in sync with the shared socket, whichever component changes it
+  useEffect(() => {
+    const syncState = () => setState(socket.getState());
+    syncState();
+    return socket.subscribe(syncState);
   }, [socket]);
 
+  // The shared client already exists by the time this hook runs, so the hook's
+  // own url and options have to be passed on each connect
+  const defaultsRef = useRef({ url, options: socketOptions });
+  defaultsRef.current = { url, options: socketOptions };
+
   // Connect function
-  const connect = useCallback(async (connectUrl?: string, connectOptions?: UseSocketOptions['options']) => {
-    try {
-      await socket.connect(connectUrl, connectOptions);
-      updateState();
-    } catch (error) {
-      updateState();
-      throw error;
-    }
-  }, [socket, updateState]);
+  const connect = useCallback((connectUrl?: string, connectOptions?: UseSocketOptions['options']) => {
+    const defaults = defaultsRef.current;
+    return socket.connect(connectUrl ?? defaults.url, { ...defaults.options, ...connectOptions });
+  }, [socket]);
 
   // Disconnect function
   const disconnect = useCallback(() => {
     socket.disconnect();
-    updateState();
-  }, [socket, updateState]);
+  }, [socket]);
 
   // Event listener functions
   const on = useCallback(<K extends keyof SocketEventMap>(event: K, listener: SocketEventMap[K]) => {
@@ -71,10 +72,11 @@ export function useSocket(options: UseSocketOptions = {}): UseSocketReturn {
 
   // Auto-connect effect
   useEffect(() => {
-    if (autoConnect) {
-      connect();
+    if (autoConnect && !socket.isConnected()) {
+      // Failures are reported through state.error
+      connect().catch(() => {});
     }
-  }, [autoConnect, connect]);
+  }, [autoConnect, connect, socket]);
 
   // Cleanup effect
   useEffect(() => {

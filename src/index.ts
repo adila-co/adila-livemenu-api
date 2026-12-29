@@ -35,6 +35,11 @@ export {
   useApiDelete
 } from './hooks/useApi';
 
+export {
+  useErrorHandler,
+  useErrorBoundary
+} from './hooks/useErrorHandler';
+
 export { 
   useSocket,
   useSocketEvent
@@ -58,3 +63,40 @@ export type {
   SocketEventListener,
   SocketState,
 } from './types/socket';
+
+// Storage exports
+export {
+  StorageFactory,
+  LocalStorage,
+  SessionStorage,
+  MemoryStorage,
+  createStorage,
+  getDefaultStorage,
+  createNamespaceStorage,
+  createSecureStorage,
+  createTemporaryStorage,
+  createCacheStorage,
+} from './storage';
+
+export {
+  AutoCleanupStorage,
+  LoggingStorage,
+  ValidatingStorage,
+  RetryStorage,
+  validators,
+  storageDecorators,
+} from './storage/utils';
+
+export type {
+  IStorage,
+  StorageConfig,
+  StorageType,
+  StorageOptions,
+  StorageItem,
+  StorageStats,
+  StorageEvent,
+  StorageEventHandler,
+  StorageFactoryConfig,
+  StorageError,
+  StorageErrorCode,
+} from './types/storage';

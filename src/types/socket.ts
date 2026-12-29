@@ -34,6 +34,7 @@ export interface SocketClientInterface {
   emit<K extends keyof SocketEventMap>(event: K, ...args: Parameters<SocketEventMap[K]>): void;
   isConnected(): boolean;
   getId(): string | undefined;
+  getState(): SocketState;
 }
 
 export type SocketEventListener<T = any> = (data: T) => void;

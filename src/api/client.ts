@@ -30,6 +30,25 @@ export class ApiClient {
     this.setupInterceptors();
   }
 
+  /**
+   * Update the settings of an existing client. Lets an app set up the shared
+   * `apiClient`, which `api` and the `useApi` hooks use, once at startup.
+   */
+  configure(config: RequestConfig): void {
+    if (config.baseURL !== undefined) {
+      this.instance.defaults.baseURL = config.baseURL;
+    }
+    if (config.timeout !== undefined) {
+      this.instance.defaults.timeout = config.timeout;
+    }
+    if (config.headers) {
+      Object.assign(this.instance.defaults.headers, config.headers);
+    }
+    if (config.refreshTokenConfig) {
+      this.tokenManager = new TokenManager(config.refreshTokenConfig);
+    }
+  }
+
   private setupInterceptors(): void {
     // Request interceptor
     this.instance.interceptors.request.use(
@@ -207,7 +226,9 @@ export class ApiClient {
       return {
         data: response.data,
         status: response.status,
+        statusText: response.statusText || 'OK',
         message: response.statusText || 'OK',
+        headers: response.headers,
       };
     } catch (error) {
       throw error as ApiError;

@@ -12,7 +12,9 @@ export interface ApiRequest<T = any> {
 export interface ApiResponse<T = any> {
   data: T;
   status: number;
+  statusText: string;
   message: string;
+  headers: Record<string, any>;
   error?: string;
 }
 
@@ -24,6 +26,11 @@ export interface ApiError {
   code?: string;
   timestamp?: string;
   path?: string;
+  response?: {
+    data: any;
+    status: number;
+    statusText: string;
+  };
 }
 
 export type RequestState = 'idle' | 'loading' | 'success' | 'error';

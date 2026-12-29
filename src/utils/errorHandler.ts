@@ -107,7 +107,7 @@ export function handleApiError(error: AxiosError): ApiError {
   // Handle HTTP response errors
   const response = error.response;
   const status = response.status;
-  const responseData = response.data;
+  const responseData = response.data as any; // Type assertion for flexible response data
 
   // Extract message from response data or use default
   let message = getUserFriendlyMessage(error);

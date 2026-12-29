@@ -15,6 +15,9 @@ export class SocketClient implements SocketClientInterface {
     error: null,
     reconnectAttempts: 0,
   };
+  private stateListeners = new Set<() => void>();
+  private pending: { url: string; promise: Promise<void> } | null = null;
+  private cancelPending: (() => void) | null = null;
   private defaultUrl: string;
   private defaultOptions: SocketConfig['options'];
 
@@ -44,59 +47,77 @@ export class SocketClient implements SocketClientInterface {
     SocketClient.instance = null;
   }
 
-  public async connect(url?: string, options?: SocketConfig['options']): Promise<void> {
-    // Disconnect existing connection if any
-    if (this.socket?.connected) {
-      this.disconnect();
-    }
-
+  public connect(url?: string, options?: SocketConfig['options']): Promise<void> {
     const connectUrl = url || this.defaultUrl;
-    const connectOptions = { ...this.defaultOptions, ...options };
 
-    this.state.connecting = true;
-    this.state.error = null;
-
-    try {
-      this.socket = io(connectUrl, connectOptions);
-
-      // Set up connection event handlers
-      this.setupEventHandlers();
-
-      // Wait for connection or timeout
-      await new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(() => {
-          reject(new Error('Connection timeout'));
-        }, connectOptions.timeout || 20000);
-
-        this.socket!.on('connect', () => {
-          clearTimeout(timeout);
-          resolve();
-        });
-
-        this.socket!.on('connect_error', (error) => {
-          clearTimeout(timeout);
-          reject(error);
-        });
-      });
-
-      this.state.connected = true;
-      this.state.connecting = false;
-      this.state.reconnectAttempts = 0;
-
-    } catch (error) {
-      this.state.connecting = false;
-      this.state.error = error as Error;
-      throw error;
+    // Share an attempt already in progress instead of opening a second socket
+    if (this.pending?.url === connectUrl) {
+      return this.pending.promise;
     }
+
+    // Drop any previous socket, including one still retrying in the background
+    this.disconnect();
+
+    const connectOptions = { ...this.defaultOptions, ...options };
+    const socket = io(connectUrl, connectOptions);
+    this.socket = socket;
+    this.setupEventHandlers();
+    this.updateState({ connecting: true, error: null });
+
+    const promise = new Promise<void>((resolve, reject) => {
+      const settle = (error?: Error) => {
+        clearTimeout(timer);
+        // Ignore the outcome if a newer attempt has replaced this one
+        if (this.socket === socket) {
+          this.pending = null;
+          if (error) {
+            this.updateState({ connecting: false, error });
+          }
+        }
+        error ? reject(error) : resolve();
+      };
+      const timer = setTimeout(
+        () => settle(new Error('Connection timeout')),
+        connectOptions.timeout || 20000
+      );
+
+      socket.once('connect', () => settle());
+      socket.once('connect_error', settle);
+      this.cancelPending = () => settle(new Error('Connection cancelled'));
+    });
+    this.pending = { url: connectUrl, promise };
+
+    // autoConnect is off by default, so the socket has to be opened explicitly.
+    // This does nothing if it is already opening.
+    socket.connect();
+
+    return promise;
   }
 
   public disconnect(): void {
-    if (this.socket) {
-      this.socket.disconnect();
-      this.socket = null;
-    }
-    this.state.connected = false;
-    this.state.connecting = false;
+    const socket = this.socket;
+    const cancel = this.pending ? this.cancelPending : null;
+
+    this.socket = null;
+    this.pending = null;
+    this.cancelPending = null;
+
+    socket?.disconnect();
+    cancel?.();
+    this.updateState({ connected: false, connecting: false });
+  }
+
+  // Get notified whenever the connection state changes. Returns an unsubscribe function.
+  public subscribe(listener: () => void): () => void {
+    this.stateListeners.add(listener);
+    return () => {
+      this.stateListeners.delete(listener);
+    };
+  }
+
+  private updateState(changes: Partial<SocketState>): void {
+    this.state = { ...this.state, ...changes };
+    this.stateListeners.forEach((listener) => listener());
   }
 
   public on<K extends keyof SocketEventMap>(event: K, listener: SocketEventMap[K]): void {
@@ -161,10 +182,7 @@ export class SocketClient implements SocketClientInterface {
     if (!this.socket) return;
 
     this.socket.on('connect', () => {
-      this.state.connected = true;
-      this.state.connecting = false;
-      this.state.error = null;
-      this.state.reconnectAttempts = 0;
+      this.updateState({ connected: true, connecting: false, error: null, reconnectAttempts: 0 });
       
       if (process.env.NODE_ENV === 'development') {
         console.log('🔌 Socket connected:', this.socket?.id);
@@ -172,8 +190,7 @@ export class SocketClient implements SocketClientInterface {
     });
 
     this.socket.on('disconnect', (reason) => {
-      this.state.connected = false;
-      this.state.connecting = false;
+      this.updateState({ connected: false, connecting: false });
       
       if (process.env.NODE_ENV === 'development') {
         console.log('🔌 Socket disconnected:', reason);
@@ -181,8 +198,7 @@ export class SocketClient implements SocketClientInterface {
     });
 
     this.socket.on('connect_error', (error) => {
-      this.state.connecting = false;
-      this.state.error = error;
+      this.updateState({ connecting: false, error });
       
       if (process.env.NODE_ENV === 'development') {
         console.error('❌ Socket connection error:', error);
@@ -190,9 +206,7 @@ export class SocketClient implements SocketClientInterface {
     });
 
     this.socket.on('reconnect', (attemptNumber) => {
-      this.state.reconnectAttempts = attemptNumber;
-      this.state.connected = true;
-      this.state.error = null;
+      this.updateState({ reconnectAttempts: attemptNumber, connected: true, error: null });
       
       if (process.env.NODE_ENV === 'development') {
         console.log('🔄 Socket reconnected after', attemptNumber, 'attempts');
@@ -200,7 +214,7 @@ export class SocketClient implements SocketClientInterface {
     });
 
     this.socket.on('reconnect_error', (error) => {
-      this.state.error = error;
+      this.updateState({ error });
       
       if (process.env.NODE_ENV === 'development') {
         console.error('❌ Socket reconnection error:', error);
@@ -208,7 +222,7 @@ export class SocketClient implements SocketClientInterface {
     });
 
     this.socket.on('reconnect_failed', () => {
-      this.state.error = new Error('Reconnection failed');
+      this.updateState({ error: new Error('Reconnection failed') });
       
       if (process.env.NODE_ENV === 'development') {
         console.error('❌ Socket reconnection failed');

@@ -1,5 +1,5 @@
 {
-  "name": "@adila/api-client",
+  "name": "@pair-collar/api-client",
   "version": "1.0.0",
   "description": "A reusable TypeScript axios instance with interceptors and state management",
   "main": "dist/index.js",
@@ -17,7 +17,7 @@
     "http-client",
     "interceptors"
   ],
-  "author": "Adila",
+  "author": "Pair Collar",
   "license": "MIT",
   "dependencies": {
     "axios": "^1.6.0",
@@ -42,10 +42,10 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/adila/api-client.git"
+    "url": "git+https://github.com/pair-collar/api-client.git"
   },
   "bugs": {
-    "url": "https://github.com/adila/api-client/issues"
+    "url": "https://github.com/pair-collar/api-client/issues"
   },
-  "homepage": "https://github.com/adila/api-client#readme"
+  "homepage": "https://github.com/pair-collar/api-client#readme"
 }

@@ -18,7 +18,7 @@ interface UseApiReturn<T> extends UseApiState<T> {
 }
 
 export function useApi<T = any>(
-  request: ApiRequest<T>,
+  request: { method?: string; url: string; data?: any; params?: Record<string, any>; headers?: Record<string, string>; timeout?: number },
   options: UseApiOptions = {}
 ): UseApiReturn<T> {
   const { immediate = true, dependencies = [] } = options;
